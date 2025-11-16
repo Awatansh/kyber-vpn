@@ -11,6 +11,7 @@ import fcntl
 import sys
 import time
 import logging
+import json
 from datetime import datetime
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 #KEM QKD
@@ -35,6 +36,15 @@ SERVER_PORT = 55555
 TUN_DEVICE = "/dev/net/tun"
 TUN_IFACE = "tun-client0"
 PRE_SHARED_KEY = b"16-byte-key-1234"
+
+# Performance metrics
+performance_metrics = {
+    "handshake": {},
+    "encryption": {"count": 0, "total_time_ms": 0, "total_bytes": 0},
+    "decryption": {"count": 0, "total_time_ms": 0, "total_bytes": 0},
+    "throughput": {"packets_sent": 0, "packets_received": 0, "bytes_sent": 0, "bytes_received": 0}
+}
+metrics_lock = threading.Lock()
 
 # TUN setup
 IFF_TUN = 0x0001
@@ -67,28 +77,36 @@ def main():
                 print("\033[1;35m[CLIENT] Starting ML-KEM Key Exchange\033[0m", flush=True)
                 print("\033[1;35m" + "="*70 + "\033[0m", flush=True)
                 
+                # Start handshake timing
+                handshake_start = time.perf_counter()
+                
                 kem_logger.info(f"Starting KEM handshake with algorithm: {KEM_ALG}")
                 kem_logger.info(f"Connecting to server: {SERVER_HOST}:{SERVER_PORT}")
                 
                 print(f"\033[1;33m[CLIENT KEM] Initializing {KEM_ALG} key encapsulation...\033[0m", flush=True)
                 with oqs.KeyEncapsulation(KEM_ALG) as client_kem:
                     print(f"\033[1;33m[CLIENT KEM] Generating keypair...\033[0m", flush=True)
+                    keygen_start = time.perf_counter()
                     pub = client_kem.generate_keypair()
+                    keygen_time = (time.perf_counter() - keygen_start) * 1000
                     
-                    print(f"\033[1;32m[CLIENT KEM] ✓ Keypair generated\033[0m", flush=True)
+                    print(f"\033[1;32m[CLIENT KEM] ✓ Keypair generated in {keygen_time:.2f}ms\033[0m", flush=True)
                     print(f"\033[1;36m[CLIENT KEM] Public key length: {len(pub)} bytes\033[0m", flush=True)
                     print(f"\033[1;36m[CLIENT KEM] Public key preview: {pub[:32].hex()}...\033[0m", flush=True)
                     
-                    kem_logger.info(f"Keypair generated: public_key={len(pub)} bytes")
+                    kem_logger.info(f"Keypair generated in {keygen_time:.2f}ms: public_key={len(pub)} bytes")
                     kem_logger.debug(f"Public key (full): {pub.hex()}")
                     
                     # Send client's public key (length-prefixed)
                     print(f"\033[1;33m[CLIENT KEM] Sending public key to server...\033[0m", flush=True)
+                    pk_send_start = time.perf_counter()
                     s.sendall(struct.pack("!H", len(pub)) + pub)
-                    print(f"\033[1;32m[CLIENT KEM] ✓ Public key sent ({len(pub)} bytes)\033[0m", flush=True)
+                    pk_send_time = (time.perf_counter() - pk_send_start) * 1000
+                    print(f"\033[1;32m[CLIENT KEM] ✓ Public key sent ({len(pub)} bytes) in {pk_send_time:.2f}ms\033[0m", flush=True)
                     
                     # Receive ciphertext from server
                     print(f"\033[1;33m[CLIENT KEM] Waiting for ciphertext from server...\033[0m", flush=True)
+                    ct_receive_start = time.perf_counter()
                     hdr = s.recv(2)
                     if not hdr:
                         print("\033[1;31m[CLIENT KEM] ERROR: No header from server\033[0m", flush=True)
@@ -106,38 +124,60 @@ def main():
                         print(f"\033[1;31m[CLIENT KEM] ERROR: Incomplete ciphertext (got {len(ct)}/{ctlen} bytes)\033[0m", flush=True)
                         return
                     
-                    print(f"\033[1;32m[CLIENT KEM] ✓ Received ciphertext ({len(ct)} bytes)\033[0m", flush=True)
+                    ct_receive_time = (time.perf_counter() - ct_receive_start) * 1000
+                    print(f"\033[1;32m[CLIENT KEM] ✓ Received ciphertext ({len(ct)} bytes) in {ct_receive_time:.2f}ms\033[0m", flush=True)
                     print(f"\033[1;36m[CLIENT KEM] Ciphertext preview: {ct[:32].hex()}...\033[0m", flush=True)
                     
-                    kem_logger.info(f"Received ciphertext from server: {len(ct)} bytes")
+                    kem_logger.info(f"Received ciphertext from server in {ct_receive_time:.2f}ms: {len(ct)} bytes")
                     kem_logger.debug(f"Ciphertext (full): {ct.hex()}")
                     
                     # Decapsulate to recover shared secret
                     print(f"\033[1;33m[CLIENT KEM] Performing decapsulation...\033[0m", flush=True)
+                    decap_start = time.perf_counter()
                     shared_secret = client_kem.decap_secret(ct)
+                    decap_time = (time.perf_counter() - decap_start) * 1000
                     
-                    print(f"\033[1;32m[CLIENT KEM] ✓ Decapsulation successful\033[0m", flush=True)
+                    print(f"\033[1;32m[CLIENT KEM] ✓ Decapsulation successful in {decap_time:.2f}ms\033[0m", flush=True)
                     print(f"\033[1;36m[CLIENT KEM] Shared secret length: {len(shared_secret)} bytes\033[0m", flush=True)
                     print(f"\033[1;36m[CLIENT KEM] Shared secret preview: {shared_secret[:16].hex()}...\033[0m", flush=True)
                     
-                    kem_logger.info(f"Decapsulation completed: shared_secret={len(shared_secret)} bytes")
+                    kem_logger.info(f"Decapsulation completed in {decap_time:.2f}ms: shared_secret={len(shared_secret)} bytes")
                     kem_logger.debug(f"Shared secret (full): {shared_secret.hex()}")
                 
                 # Derive AES key from shared secret
                 print(f"\033[1;33m[CLIENT KEM] Deriving AES-GCM key using HKDF-SHA256...\033[0m", flush=True)
+                kdf_start = time.perf_counter()
                 hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"kyber-vpn")
                 key = hkdf.derive(shared_secret)
                 aead = AESGCM(key)
+                kdf_time = (time.perf_counter() - kdf_start) * 1000
                 
-                print(f"\033[1;32m[CLIENT KEM] ✓ AES-GCM key derived (32 bytes)\033[0m", flush=True)
+                handshake_total = (time.perf_counter() - handshake_start) * 1000
+                
+                print(f"\033[1;32m[CLIENT KEM] ✓ AES-GCM key derived (32 bytes) in {kdf_time:.2f}ms\033[0m", flush=True)
                 print(f"\033[1;36m[CLIENT KEM] Key preview: {key[:16].hex()}...\033[0m", flush=True)
                 print("\033[1;32m" + "="*70 + "\033[0m", flush=True)
-                print("\033[1;32m[CLIENT] ✓✓✓ KEM HANDSHAKE COMPLETE - SECURE CHANNEL ESTABLISHED\033[0m", flush=True)
+                print(f"\033[1;32m[CLIENT] ✓✓✓ KEM HANDSHAKE COMPLETE in {handshake_total:.2f}ms\033[0m", flush=True)
+                print("\033[1;32m[CLIENT] ✓✓✓ SECURE CHANNEL ESTABLISHED\033[0m", flush=True)
                 print("\033[1;32m" + "="*70 + "\033[0m\n", flush=True)
                 
-                kem_logger.info(f"HKDF key derivation completed: AES-GCM key={len(key)} bytes")
+                # Store performance metrics
+                with metrics_lock:
+                    performance_metrics["handshake"] = {
+                        "total_time_ms": handshake_total,
+                        "keygen_ms": keygen_time,
+                        "pk_send_ms": pk_send_time,
+                        "ct_receive_ms": ct_receive_time,
+                        "decapsulation_ms": decap_time,
+                        "kdf_ms": kdf_time,
+                        "pk_size_bytes": len(pub),
+                        "ct_size_bytes": len(ct),
+                        "algorithm": KEM_ALG
+                    }
+                
+                kem_logger.info(f"HKDF key derivation completed in {kdf_time:.2f}ms: AES-GCM key={len(key)} bytes")
                 kem_logger.debug(f"Derived AES-GCM key (full): {key.hex()}")
-                kem_logger.info("KEM handshake SUCCESSFUL - Secure channel established")
+                kem_logger.info(f"KEM handshake SUCCESSFUL - Total time: {handshake_total:.2f}ms")
                 
             except Exception as e:
                 print(f"\033[1;31m[CLIENT KEM] FATAL ERROR: {e}\033[0m", flush=True)
@@ -236,9 +276,19 @@ def main():
                         break
                     nonce, ct = enc[:12], enc[12:]
                     try:
+                        decrypt_start = time.perf_counter()
                         plain = aead.decrypt(nonce, ct, None)
+                        decrypt_time = (time.perf_counter() - decrypt_start) * 1000
+                        
+                        with metrics_lock:
+                            performance_metrics["decryption"]["count"] += 1
+                            performance_metrics["decryption"]["total_time_ms"] += decrypt_time
+                            performance_metrics["decryption"]["total_bytes"] += len(plain)
+                            performance_metrics["throughput"]["packets_received"] += 1
+                            performance_metrics["throughput"]["bytes_received"] += len(plain)
+                        
                         info = ipv4_info(plain)
-                        print(f"[client] socket read: enc={len(ct)} bytes nonce={nonce.hex()} -> plain={len(plain)} {info}", flush=True)
+                        print(f"[client] socket read: enc={len(ct)} bytes nonce={nonce.hex()} -> plain={len(plain)} {info} (decrypt: {decrypt_time:.3f}ms)", flush=True)
                         
                         # Always write to TUN - let the kernel handle routing
                         try:
@@ -281,14 +331,23 @@ def main():
                         break
                     nonce = next_nonce()
                     try:
+                        encrypt_start = time.perf_counter()
                         ct = aead.encrypt(nonce, pkt, None)
+                        encrypt_time = (time.perf_counter() - encrypt_start) * 1000
+                        
+                        with metrics_lock:
+                            performance_metrics["encryption"]["count"] += 1
+                            performance_metrics["encryption"]["total_time_ms"] += encrypt_time
+                            performance_metrics["encryption"]["total_bytes"] += len(pkt)
+                            performance_metrics["throughput"]["packets_sent"] += 1
+                            performance_metrics["throughput"]["bytes_sent"] += len(pkt)
                     except Exception as e:
                         print(f"[client] encrypt failed: {e}", flush=True)
                         break
                     outbound = nonce + ct
                     try:
                         s.sendall(struct.pack("!H", len(outbound)) + outbound)
-                        print(f"[client] socket write: {len(outbound)} bytes nonce={nonce.hex()} plain={len(pkt)}", flush=True)
+                        print(f"[client] socket write: {len(outbound)} bytes nonce={nonce.hex()} plain={len(pkt)} (encrypt: {encrypt_time:.3f}ms)", flush=True)
                     except Exception as e:
                         print(f"[client] socket write error: {e}", flush=True)
                         break
@@ -304,8 +363,11 @@ def main():
         # Wait for either thread to finish
         while not stop.is_set():
             time.sleep(0.1)
+    except KeyboardInterrupt:
+        print("\n[CLIENT] Shutting down...")
     finally:
         stop.set()
+        save_performance_metrics()
         if s:
             try: s.close()
             except Exception: pass
@@ -313,6 +375,34 @@ def main():
             try: os.close(tun)
             except Exception: pass
         print("Tunnel closed", flush=True)
+
+def save_performance_metrics():
+    """Save performance metrics to file"""
+    try:
+        with metrics_lock:
+            metrics_copy = performance_metrics.copy()
+            
+            # Calculate averages
+            if metrics_copy["encryption"]["count"] > 0:
+                metrics_copy["encryption"]["avg_time_ms"] = metrics_copy["encryption"]["total_time_ms"] / metrics_copy["encryption"]["count"]
+                metrics_copy["encryption"]["avg_bytes"] = metrics_copy["encryption"]["total_bytes"] / metrics_copy["encryption"]["count"]
+            
+            if metrics_copy["decryption"]["count"] > 0:
+                metrics_copy["decryption"]["avg_time_ms"] = metrics_copy["decryption"]["total_time_ms"] / metrics_copy["decryption"]["count"]
+                metrics_copy["decryption"]["avg_bytes"] = metrics_copy["decryption"]["total_bytes"] / metrics_copy["decryption"]["count"]
+            
+            metrics_copy["timestamp"] = datetime.now().isoformat()
+            metrics_copy["role"] = "client"
+        
+        with open("client_performance.json", "w") as f:
+            json.dump(metrics_copy, f, indent=2)
+        
+        print(f"\n\033[1;32m[CLIENT] Performance metrics saved to client_performance.json\033[0m")
+        print(f"\033[1;36mHandshake: {metrics_copy.get('handshake', {}).get('total_time_ms', 0):.2f}ms\033[0m")
+        print(f"\033[1;36mEncryption: {metrics_copy['encryption']['count']} packets, avg {metrics_copy['encryption'].get('avg_time_ms', 0):.3f}ms\033[0m")
+        print(f"\033[1;36mDecryption: {metrics_copy['decryption']['count']} packets, avg {metrics_copy['decryption'].get('avg_time_ms', 0):.3f}ms\033[0m\n")
+    except Exception as e:
+        print(f"[CLIENT] Error saving metrics: {e}")
 
 if __name__ == "__main__":
     main()

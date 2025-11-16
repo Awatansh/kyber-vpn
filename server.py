@@ -10,6 +10,7 @@ import os
 import fcntl
 import time
 import logging
+import json
 from datetime import datetime
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 try:
@@ -33,7 +34,16 @@ TUN_DEVICE = "/dev/net/tun"
 TUN_IFACE = "tun0"
 LISTEN_HOST = "0.0.0.0"
 LISTEN_PORT = 55555
-PRE_SHARED_KEY = b"16-byte-key-1234" 
+PRE_SHARED_KEY = b"16-byte-key-1234"
+
+# Performance metrics
+performance_metrics = {
+    "handshake": {},
+    "encryption": {"count": 0, "total_time_ms": 0, "total_bytes": 0},
+    "decryption": {"count": 0, "total_time_ms": 0, "total_bytes": 0},
+    "throughput": {"packets_sent": 0, "packets_received": 0, "bytes_sent": 0, "bytes_received": 0}
+}
+metrics_lock = threading.Lock() 
 
 # TUN setup
 IFF_TUN = 0x0001
@@ -60,11 +70,15 @@ def handle_client(conn, aead):
                 print("\033[1;36m[SERVER] Starting ML-KEM Key Exchange\033[0m")
                 print("\033[1;36m" + "="*70 + "\033[0m")
                 
+                # Start handshake timing
+                handshake_start = time.perf_counter()
+                
                 kem_logger.info(f"Starting KEM handshake with algorithm: {KEM_ALG}")
                 kem_logger.info(f"Client connection from: {conn.getpeername()}")
                 
                 # Read client's public key (length-prefixed)
                 print(f"\033[1;33m[SERVER KEM] Waiting for client public key...\033[0m", flush=True)
+                pk_receive_start = time.perf_counter()
                 hdr = conn.recv(2)
                 if not hdr:
                     print("\033[1;31m[SERVER KEM] ERROR: No header from client\033[0m", flush=True)
@@ -84,47 +98,70 @@ def handle_client(conn, aead):
                     conn.close()
                     return
                 
-                print(f"\033[1;32m[SERVER KEM] ✓ Received client public key ({len(pk)} bytes)\033[0m", flush=True)
+                pk_receive_time = (time.perf_counter() - pk_receive_start) * 1000
+                print(f"\033[1;32m[SERVER KEM] ✓ Received client public key ({len(pk)} bytes) in {pk_receive_time:.2f}ms\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Public key preview: {pk[:32].hex()}...\033[0m", flush=True)
                 
-                kem_logger.info(f"Received client public key: {len(pk)} bytes")
+                kem_logger.info(f"Received client public key: {len(pk)} bytes in {pk_receive_time:.2f}ms")
                 kem_logger.debug(f"Public key (full): {pk.hex()}")
                 
                 # Encapsulate to generate shared secret
                 print(f"\033[1;33m[SERVER KEM] Performing encapsulation with {KEM_ALG}...\033[0m", flush=True)
+                encap_start = time.perf_counter()
                 with oqs.KeyEncapsulation(KEM_ALG) as server_kem:
                     ciphertext, shared_secret = server_kem.encap_secret(pk)
+                encap_time = (time.perf_counter() - encap_start) * 1000
                 
-                print(f"\033[1;32m[SERVER KEM] ✓ Encapsulation successful\033[0m", flush=True)
+                print(f"\033[1;32m[SERVER KEM] ✓ Encapsulation successful in {encap_time:.2f}ms\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Ciphertext length: {len(ciphertext)} bytes\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Ciphertext preview: {ciphertext[:32].hex()}...\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Shared secret length: {len(shared_secret)} bytes\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Shared secret preview: {shared_secret[:16].hex()}...\033[0m", flush=True)
                 
-                kem_logger.info(f"Encapsulation completed: ciphertext={len(ciphertext)} bytes, shared_secret={len(shared_secret)} bytes")
+                kem_logger.info(f"Encapsulation completed in {encap_time:.2f}ms: ciphertext={len(ciphertext)} bytes, shared_secret={len(shared_secret)} bytes")
                 kem_logger.debug(f"Ciphertext (full): {ciphertext.hex()}")
                 kem_logger.debug(f"Shared secret (full): {shared_secret.hex()}")
                 
                 # Send ciphertext back to client (length-prefixed)
                 print(f"\033[1;33m[SERVER KEM] Sending ciphertext to client...\033[0m", flush=True)
+                ct_send_start = time.perf_counter()
                 conn.sendall(struct.pack("!H", len(ciphertext)) + ciphertext)
-                print(f"\033[1;32m[SERVER KEM] ✓ Ciphertext sent ({len(ciphertext)} bytes)\033[0m", flush=True)
+                ct_send_time = (time.perf_counter() - ct_send_start) * 1000
+                print(f"\033[1;32m[SERVER KEM] ✓ Ciphertext sent ({len(ciphertext)} bytes) in {ct_send_time:.2f}ms\033[0m", flush=True)
                 
                 # Derive AES key from shared secret
                 print(f"\033[1;33m[SERVER KEM] Deriving AES-GCM key using HKDF-SHA256...\033[0m", flush=True)
+                kdf_start = time.perf_counter()
                 hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"kyber-vpn")
                 key = hkdf.derive(shared_secret)
                 aead = AESGCM(key)
+                kdf_time = (time.perf_counter() - kdf_start) * 1000
                 
-                print(f"\033[1;32m[SERVER KEM] ✓ AES-GCM key derived (32 bytes)\033[0m", flush=True)
+                handshake_total = (time.perf_counter() - handshake_start) * 1000
+                
+                print(f"\033[1;32m[SERVER KEM] ✓ AES-GCM key derived (32 bytes) in {kdf_time:.2f}ms\033[0m", flush=True)
                 print(f"\033[1;36m[SERVER KEM] Key preview: {key[:16].hex()}...\033[0m", flush=True)
                 print("\033[1;32m" + "="*70 + "\033[0m")
-                print("\033[1;32m[SERVER] ✓✓✓ KEM HANDSHAKE COMPLETE - SECURE CHANNEL ESTABLISHED\033[0m")
+                print(f"\033[1;32m[SERVER] ✓✓✓ KEM HANDSHAKE COMPLETE in {handshake_total:.2f}ms\033[0m")
+                print("\033[1;32m[SERVER] ✓✓✓ SECURE CHANNEL ESTABLISHED\033[0m")
                 print("\033[1;32m" + "="*70 + "\033[0m\n", flush=True)
                 
-                kem_logger.info(f"HKDF key derivation completed: AES-GCM key={len(key)} bytes")
+                # Store performance metrics
+                with metrics_lock:
+                    performance_metrics["handshake"] = {
+                        "total_time_ms": handshake_total,
+                        "pk_receive_ms": pk_receive_time,
+                        "encapsulation_ms": encap_time,
+                        "ct_send_ms": ct_send_time,
+                        "kdf_ms": kdf_time,
+                        "pk_size_bytes": len(pk),
+                        "ct_size_bytes": len(ciphertext),
+                        "algorithm": KEM_ALG
+                    }
+                
+                kem_logger.info(f"HKDF key derivation completed in {kdf_time:.2f}ms: AES-GCM key={len(key)} bytes")
                 kem_logger.debug(f"Derived AES-GCM key (full): {key.hex()}")
-                kem_logger.info("KEM handshake SUCCESSFUL - Secure channel established")
+                kem_logger.info(f"KEM handshake SUCCESSFUL - Total time: {handshake_total:.2f}ms")
                 
             except Exception as e:
                 print(f"\033[1;31m[SERVER KEM] FATAL ERROR: {e}\033[0m", flush=True)
@@ -226,9 +263,19 @@ def handle_client(conn, aead):
                         break
                     nonce, ct = enc[:12], enc[12:]
                     try:
+                        decrypt_start = time.perf_counter()
                         plain = aead.decrypt(nonce, ct, None)
+                        decrypt_time = (time.perf_counter() - decrypt_start) * 1000
+                        
+                        with metrics_lock:
+                            performance_metrics["decryption"]["count"] += 1
+                            performance_metrics["decryption"]["total_time_ms"] += decrypt_time
+                            performance_metrics["decryption"]["total_bytes"] += len(plain)
+                            performance_metrics["throughput"]["packets_received"] += 1
+                            performance_metrics["throughput"]["bytes_received"] += len(plain)
+                        
                         info = ipv4_info(plain)
-                        print(f"[server] socket read: enc={len(ct)} nonce={nonce.hex()} -> plain={len(plain)} {info}", flush=True)
+                        print(f"[server] socket read: enc={len(ct)} nonce={nonce.hex()} -> plain={len(plain)} {info} (decrypt: {decrypt_time:.3f}ms)", flush=True)
                         
                         # Always write to TUN - let the kernel handle routing
                         os.write(tun, plain)
@@ -257,12 +304,22 @@ def handle_client(conn, aead):
                         continue
                     print(f"[server] TUN read: {len(pkt)} bytes {ipv4_info(pkt)} first8={pkt[:8].hex()}", flush=True)
                     nonce = next_nonce()
+                    encrypt_start = time.perf_counter()
                     ct = aead.encrypt(nonce, pkt, None)
+                    encrypt_time = (time.perf_counter() - encrypt_start) * 1000
+                    
+                    with metrics_lock:
+                        performance_metrics["encryption"]["count"] += 1
+                        performance_metrics["encryption"]["total_time_ms"] += encrypt_time
+                        performance_metrics["encryption"]["total_bytes"] += len(pkt)
+                        performance_metrics["throughput"]["packets_sent"] += 1
+                        performance_metrics["throughput"]["bytes_sent"] += len(pkt)
+                    
                     outbound = nonce + ct
                     try:
                         conn.sendall(struct.pack("!H", len(outbound)))
                         conn.sendall(outbound)
-                        print(f"[server] socket write: {len(outbound)} bytes nonce={nonce.hex()} plain={len(pkt)}", flush=True)
+                        print(f"[server] socket write: {len(outbound)} bytes nonce={nonce.hex()} plain={len(pkt)} (encrypt: {encrypt_time:.3f}ms)", flush=True)
                     except Exception as e:
                         print(f"[server] Socket write error: {e}", flush=True)
                         break
@@ -284,6 +341,34 @@ def handle_client(conn, aead):
             os.close(tun)
         print("Connection closed")
 
+def save_performance_metrics():
+    """Save performance metrics to file"""
+    try:
+        with metrics_lock:
+            metrics_copy = performance_metrics.copy()
+            
+            # Calculate averages
+            if metrics_copy["encryption"]["count"] > 0:
+                metrics_copy["encryption"]["avg_time_ms"] = metrics_copy["encryption"]["total_time_ms"] / metrics_copy["encryption"]["count"]
+                metrics_copy["encryption"]["avg_bytes"] = metrics_copy["encryption"]["total_bytes"] / metrics_copy["encryption"]["count"]
+            
+            if metrics_copy["decryption"]["count"] > 0:
+                metrics_copy["decryption"]["avg_time_ms"] = metrics_copy["decryption"]["total_time_ms"] / metrics_copy["decryption"]["count"]
+                metrics_copy["decryption"]["avg_bytes"] = metrics_copy["decryption"]["total_bytes"] / metrics_copy["decryption"]["count"]
+            
+            metrics_copy["timestamp"] = datetime.now().isoformat()
+            metrics_copy["role"] = "server"
+        
+        with open("server_performance.json", "w") as f:
+            json.dump(metrics_copy, f, indent=2)
+        
+        print(f"\n\033[1;32m[SERVER] Performance metrics saved to server_performance.json\033[0m")
+        print(f"\033[1;36mHandshake: {metrics_copy.get('handshake', {}).get('total_time_ms', 0):.2f}ms\033[0m")
+        print(f"\033[1;36mEncryption: {metrics_copy['encryption']['count']} packets, avg {metrics_copy['encryption'].get('avg_time_ms', 0):.3f}ms\033[0m")
+        print(f"\033[1;36mDecryption: {metrics_copy['decryption']['count']} packets, avg {metrics_copy['decryption'].get('avg_time_ms', 0):.3f}ms\033[0m\n")
+    except Exception as e:
+        print(f"[SERVER] Error saving metrics: {e}")
+
 def main():
     # When no per-connection AEAD is provided by handshake, server code
     # will either get a per-connection aead inside handle_client (from KEM)
@@ -302,9 +387,13 @@ def main():
             conn, addr = s.accept()
             print(f"Client connected from {addr}")
             threading.Thread(target=handle_client, args=(conn, aead), daemon=True).start()
+    except KeyboardInterrupt:
+        print("\n[SERVER] Shutting down...")
+        save_performance_metrics()
     except Exception as e:
         print(f"Server error: {e}")
     finally:
+        save_performance_metrics()
         s.close()
 
 if __name__ == "__main__":

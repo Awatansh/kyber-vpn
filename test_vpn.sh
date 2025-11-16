@@ -545,3 +545,30 @@ else
     
     exit 1
 fi
+
+# Generate performance benchmarks if test passed
+echo ""
+echo "========================================================"
+echo "Generating Performance Benchmarks..."
+echo "========================================================"
+if python3 generate_benchmarks.py 2>/dev/null; then
+    echo ""
+    echo -e "${GREEN}✓ Performance benchmarks generated successfully!${NC}"
+    echo ""
+    echo "Generated files:"
+    echo "  📊 handshake_comparison.png"
+    echo "  📊 throughput_comparison.png"
+    echo "  📊 packet_overhead_comparison.png"
+    echo "  📊 security_comparison.png"
+    echo "  📊 key_exchange_size_comparison.png"
+    if [ -f "runtime_performance.png" ]; then
+        echo "  📊 runtime_performance.png (your actual measurements!)"
+    fi
+    echo "  📄 performance_report.txt"
+    echo ""
+    echo "View the report:"
+    echo "  cat performance_report.txt"
+    echo ""
+else
+    echo -e "${YELLOW}⚠ Benchmark generation skipped (install: pip install matplotlib numpy)${NC}"
+fi

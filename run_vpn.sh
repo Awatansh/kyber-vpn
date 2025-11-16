@@ -136,5 +136,5 @@ sudo iptables -I FORWARD -s 10.0.0.0/24 -d 10.0.0.0/24 -j ACCEPT
 
 # Wait for user to stop
 echo "VPN running. Logs in server.log and client.log. Press Ctrl+C to stop."
-trap "echo 'Stopping VPN...'; sudo kill $SERVER_PID $CLIENT_PID 2>/dev/null; sudo ip link delete tun0 2>/dev/null; sudo ip link delete tun-client0 2>/dev/null; sudo ip route del 10.0.0.1/32 dev tun-client0 2>/dev/null; sudo ip route del 10.0.0.2/32 dev tun0 2>/dev/null; wait $SERVER_PID $CLIENT_PID 2>/dev/null; deactivate; exit 0" SIGINT
+trap "echo 'Stopping VPN...'; sudo kill $SERVER_PID $CLIENT_PID 2>/dev/null; sudo ip link delete tun0 2>/dev/null; sudo ip link delete tun-client0 2>/dev/null; sudo ip route del 10.0.0.1/32 dev tun-client0 2>/dev/null; sudo ip route del 10.0.0.2/32 dev tun0 2>/dev/null; wait $SERVER_PID $CLIENT_PID 2>/dev/null; echo ''; echo 'Generating performance benchmarks...'; python3 generate_benchmarks.py 2>/dev/null && echo -e '\033[1;32m✓ Benchmarks saved! Check *.png files and performance_report.txt\033[0m' || echo -e '\033[1;33m⚠ Benchmark generation skipped (install matplotlib numpy to enable)\033[0m'; deactivate; exit 0" SIGINT
 wait

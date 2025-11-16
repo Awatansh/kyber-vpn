@@ -1,0 +1,21 @@
+{
+  "handshake": {},
+  "encryption": {
+    "count": 0,
+    "total_time_ms": 0,
+    "total_bytes": 0
+  },
+  "decryption": {
+    "count": 0,
+    "total_time_ms": 0,
+    "total_bytes": 0
+  },
+  "throughput": {
+    "packets_sent": 0,
+    "packets_received": 0,
+    "bytes_sent": 0,
+    "bytes_received": 0
+  },
+  "timestamp": "2025-11-16T16:21:42.200340",
+  "role": "server"
+}

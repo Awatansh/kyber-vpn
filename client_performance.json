@@ -1,0 +1,35 @@
+{
+  "handshake": {
+    "total_time_ms": 5.72493800018492,
+    "keygen_ms": 2.1460560001287377,
+    "pk_send_ms": 0.048011000217229594,
+    "ct_receive_ms": 0.7751919997645018,
+    "decapsulation_ms": 0.11643900006674812,
+    "kdf_ms": 1.873795999927097,
+    "pk_size_bytes": 800,
+    "ct_size_bytes": 768,
+    "algorithm": "ML-KEM-512"
+  },
+  "encryption": {
+    "count": 12,
+    "total_time_ms": 0.4529190000539529,
+    "total_bytes": 1272,
+    "avg_time_ms": 0.037743250004496076,
+    "avg_bytes": 106.0
+  },
+  "decryption": {
+    "count": 12,
+    "total_time_ms": 0.33779300065361895,
+    "total_bytes": 1272,
+    "avg_time_ms": 0.028149416721134912,
+    "avg_bytes": 106.0
+  },
+  "throughput": {
+    "packets_sent": 12,
+    "packets_received": 12,
+    "bytes_sent": 1272,
+    "bytes_received": 1272
+  },
+  "timestamp": "2025-11-16T16:22:46.131781",
+  "role": "client"
+}
