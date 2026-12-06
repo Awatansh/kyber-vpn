@@ -8,6 +8,7 @@ import struct
 import threading
 import os
 import fcntl
+import sys
 import time
 import logging
 import json
@@ -34,7 +35,9 @@ TUN_DEVICE = "/dev/net/tun"
 TUN_IFACE = "tun0"
 LISTEN_HOST = "0.0.0.0"
 LISTEN_PORT = 55555
-PRE_SHARED_KEY = b"16-byte-key-1234"
+# Direction-specific nonce prefixes: both peers share one key, so nonces must not collide
+TX_PREFIX = b"S2C\0"
+RX_PREFIX = b"C2S\0"
 
 # Performance metrics
 performance_metrics = {
@@ -60,6 +63,16 @@ def tun_create(name="tun0"):
         print(f"Failed to create TUN device {name}: {e}")
         raise
 
+def recv_exact(sock, n):
+    """Read exactly n bytes; raise ConnectionError on EOF."""
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("connection closed")
+        buf += chunk
+    return buf
+
 def handle_client(conn, aead):
     tun = None
     try:
@@ -79,11 +92,7 @@ def handle_client(conn, aead):
                 # Read client's public key (length-prefixed)
                 print(f"\033[1;33m[SERVER KEM] Waiting for client public key...\033[0m", flush=True)
                 pk_receive_start = time.perf_counter()
-                hdr = conn.recv(2)
-                if not hdr:
-                    print("\033[1;31m[SERVER KEM] ERROR: No header from client\033[0m", flush=True)
-                    conn.close()
-                    return
+                hdr = recv_exact(conn, 2)
                 plen, = struct.unpack("!H", hdr)
                 print(f"\033[1;32m[SERVER KEM] Received header, expecting {plen} bytes\033[0m", flush=True)
                 
@@ -182,7 +191,7 @@ def handle_client(conn, aead):
         def next_nonce():
             nonlocal nonce_counter
             nonce_counter += 1
-            return (0).to_bytes(4, 'big') + nonce_counter.to_bytes(8, 'big')
+            return TX_PREFIX + nonce_counter.to_bytes(8, 'big')
 
         def build_icmp_echo_reply(ipv4_pkt: bytes):
             # Basic IPv4 header parsing (no options)
@@ -248,8 +257,9 @@ def handle_client(conn, aead):
                 return ""
             try:
                 while True:
-                    hdr = conn.recv(2)
-                    if not hdr:
+                    try:
+                        hdr = recv_exact(conn, 2)
+                    except ConnectionError:
                         break
                     msg_len, = struct.unpack("!H", hdr)
                     enc = b''
@@ -262,6 +272,9 @@ def handle_client(conn, aead):
                         print("[server] Incomplete message received")
                         break
                     nonce, ct = enc[:12], enc[12:]
+                    if nonce[:4] != RX_PREFIX:
+                        print("[server] bad nonce prefix", flush=True)
+                        break
                     try:
                         decrypt_start = time.perf_counter()
                         plain = aead.decrypt(nonce, ct, None)
@@ -372,8 +385,10 @@ def save_performance_metrics():
 def main():
     # When no per-connection AEAD is provided by handshake, server code
     # will either get a per-connection aead inside handle_client (from KEM)
-    # or fall back to this pre-shared key for legacy behavior.
-    aead = AESGCM(PRE_SHARED_KEY)
+    # (no static-key fallback: main() exits if oqs is unavailable).
+    if not USE_KEM:
+        sys.exit("ERROR: liboqs/oqs unavailable; refusing to use a static key")
+    aead = None  # per-connection key comes from the KEM handshake
     # Create TUN device at startup
     # TUN device creation moved back to handle_client
 

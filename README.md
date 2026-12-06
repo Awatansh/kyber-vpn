@@ -703,8 +703,7 @@ grep -i error server.log client.log kem_exchange.log
 # Verify network connectivity
 nc -zv 127.0.0.1 55555
 
-# Fallback to pre-shared key mode
-# (Automatic if liboqs unavailable)
+# liboqs is required: client and server exit if it is unavailable (no static-key fallback)
 ```
 
 ### Issue: Ping shows 100% packet loss
