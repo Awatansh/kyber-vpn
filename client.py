@@ -35,7 +35,9 @@ SERVER_HOST = "127.0.0.1"
 SERVER_PORT = 55555
 TUN_DEVICE = "/dev/net/tun"
 TUN_IFACE = "tun-client0"
-PRE_SHARED_KEY = b"16-byte-key-1234"
+# Direction-specific nonce prefixes: both peers share one key, so nonces must not collide
+TX_PREFIX = b"C2S\0"
+RX_PREFIX = b"S2C\0"
 
 # Performance metrics
 performance_metrics = {
@@ -60,6 +62,16 @@ def tun_create(name="tun-client0"):
     except Exception as e:
         print(f"Failed to create TUN device {name}: {e}")
         raise
+
+def recv_exact(sock, n):
+    """Read exactly n bytes; raise ConnectionError on EOF."""
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("connection closed")
+        buf += chunk
+    return buf
 
 def main():
     tun = None
@@ -107,10 +119,7 @@ def main():
                     # Receive ciphertext from server
                     print(f"\033[1;33m[CLIENT KEM] Waiting for ciphertext from server...\033[0m", flush=True)
                     ct_receive_start = time.perf_counter()
-                    hdr = s.recv(2)
-                    if not hdr:
-                        print("\033[1;31m[CLIENT KEM] ERROR: No header from server\033[0m", flush=True)
-                        return
+                    hdr = recv_exact(s, 2)
                     ctlen, = struct.unpack("!H", hdr)
                     print(f"\033[1;32m[CLIENT KEM] Received header, expecting {ctlen} bytes\033[0m", flush=True)
                     
@@ -187,8 +196,8 @@ def main():
                 traceback.print_exc()
                 return
         else:
-            aead = AESGCM(PRE_SHARED_KEY)
-            print("\033[1;33m[CLIENT] Using pre-shared key (KEM not available)\033[0m", flush=True)
+            print("[client] ERROR: liboqs/oqs unavailable; refusing to use a static key", flush=True)
+            return
         
         print("[client] connected to server", flush=True)
         print("[client] connected to server", flush=True)
@@ -202,7 +211,7 @@ def main():
         def next_nonce():
             nonlocal nonce_counter
             nonce_counter += 1
-            return (0).to_bytes(4, 'big') + nonce_counter.to_bytes(8, 'big')
+            return TX_PREFIX + nonce_counter.to_bytes(8, 'big')
 
         def build_icmp_echo_reply(ipv4_pkt: bytes):
             if len(ipv4_pkt) < 34:
@@ -260,8 +269,9 @@ def main():
                 return ""
             try:
                 while not stop.is_set():
-                    hdr = s.recv(2)
-                    if not hdr:
+                    try:
+                        hdr = recv_exact(s, 2)
+                    except ConnectionError:
                         print("[client] server closed connection", flush=True)
                         break
                     (msg_len,) = struct.unpack("!H", hdr)
@@ -275,6 +285,9 @@ def main():
                         print("[client] incomplete encrypted frame", flush=True)
                         break
                     nonce, ct = enc[:12], enc[12:]
+                    if nonce[:4] != RX_PREFIX:
+                        print("[client] bad nonce prefix", flush=True)
+                        break
                     try:
                         decrypt_start = time.perf_counter()
                         plain = aead.decrypt(nonce, ct, None)
